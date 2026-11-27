@@ -11,20 +11,20 @@ Proceso automatizado que acompaña a [StudyTrack](https://github.com/TU-USUARIO/
 
 ## Arquitectura
 ```
-GitHub Actions (cron) ──► notifier.py ──► Supabase (REST + Auth Admin API) ──► datos de StudyTrack
+GitHub Actions (cron) ──► notifier.py ──► API endpoint /api/public/notifier-data (StudyTrack) ──► datos de StudyTrack
                                │
                                └──► Gmail SMTP ──► mail al estudiante
 ```
 
 ## Stack
-Python 3.12 · requests · smtplib · GitHub Actions · Supabase API · Gmail SMTP
+Python 3.12 · requests · smtplib · GitHub Actions · API endpoint (TypeScript) · Gmail SMTP
 
 ## Cómo usarlo
 1. Forkeá/clonar este repo.
 2. Creá una **contraseña de aplicación** de Gmail (requiere verificación en 2 pasos): https://myaccount.google.com/apppasswords
 3. En el repo: *Settings → Secrets and variables → Actions* y cargá:
-   - `SUPABASE_URL`
-   - `SUPABASE_SERVICE_ROLE_KEY` (Supabase → Project Settings → API; **nunca** la publiques)
+   - `NOTIFIER_API_URL` (URL de la ruta `/api/public/notifier-data` de StudyTrack publicada)
+   - `NOTIFIER_TOKEN` (el mismo token que está en los secrets de la app)
    - `GMAIL_USER`
    - `GMAIL_APP_PASSWORD`
 4. Probalo a mano: pestaña *Actions → StudyTrack Notifier → Run workflow*.
@@ -38,6 +38,6 @@ python notifier.py daily
 ```
 
 ## Decisiones de diseño
-- **Service role key** para leer los datos de todos los usuarios (saltea RLS), guardada solo como secret.
+- **Endpoint protegido por token (`x-notifier-token`)**: la service role key nunca sale del backend; el script solo recibe los datos que necesita.
 - **Cron en UTC**: las horas están ajustadas a Argentina (UTC-3).
 - Los recordatorios se envían solo en días puntuales para no generar spam.
