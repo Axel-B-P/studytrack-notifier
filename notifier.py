@@ -1,6 +1,6 @@
 """StudyTrack Notifier
 
-Lee los datos de StudyTrack (Supabase) y envía mails por Gmail:
+Lee los datos de StudyTrack (API endpoint de la app) y envía mails por Gmail:
   - modo "daily":  recordatorio de inactividad + aviso de exámenes (7, 3 y 1 día antes)
   - modo "weekly": resumen semanal de estudio
 
@@ -24,35 +24,22 @@ TZ = ZoneInfo("America/Argentina/Cordoba")
 EXAM_ALERT_DAYS = {7, 3, 1}
 INACTIVITY_DAYS = {2, 5, 10}  # se avisa solo en estos días para no spamear
 
-SUPABASE_URL = os.environ.get("SUPABASE_URL", "").rstrip("/")
-SERVICE_KEY = os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "")
+API_URL = os.environ.get("NOTIFIER_API_URL", "").rstrip("/")
+API_TOKEN = os.environ.get("NOTIFIER_TOKEN", "")
 GMAIL_USER = os.environ.get("GMAIL_USER", "")
 GMAIL_PASS = os.environ.get("GMAIL_APP_PASSWORD", "")
 
-HEADERS = {"apikey": SERVICE_KEY, "Authorization": f"Bearer {SERVICE_KEY}"}
-
 
 # ---------- Acceso a datos ----------
-def rest(table: str, params: dict) -> list[dict]:
-    r = requests.get(f"{SUPABASE_URL}/rest/v1/{table}", headers=HEADERS, params=params, timeout=30)
+def fetch_users() -> list[dict]:
+    """Pide al endpoint de StudyTrack los datos de todos los usuarios."""
+    r = requests.get(API_URL, headers={"x-notifier-token": API_TOKEN}, timeout=60)
     r.raise_for_status()
-    return r.json()
-
-
-def get_users() -> list[dict]:
-    r = requests.get(
-        f"{SUPABASE_URL}/auth/v1/admin/users",
-        headers=HEADERS,
-        params={"per_page": 1000},
-        timeout=30,
-    )
-    r.raise_for_status()
-    return r.json().get("users", [])
+    return r.json()["users"]
 
 
 def user_name(user: dict) -> str:
-    meta = user.get("user_metadata") or {}
-    return meta.get("nombre") or meta.get("name") or user["email"].split("@")[0]
+    return user.get("nombre") or user["email"].split("@")[0]
 
 
 # ---------- Cálculos ----------
@@ -103,18 +90,15 @@ def wrap(title: str, body: str) -> str:
 # ---------- Modo diario ----------
 def run_daily(dry_run: bool) -> None:
     today = datetime.now(TZ).date()
-    for user in get_users():
-        uid, email, name = user["id"], user["email"], user_name(user)
+    for user in fetch_users():
+        email, name = user["email"], user_name(user)
 
         # 1) Exámenes próximos
-        exams = rest("exams", {"select": "titulo,fecha,subjects(nombre)",
-                               "user_id": f"eq.{uid}", "fecha": f"gte.{today}"})
         alerts = []
-        for ex in exams:
+        for ex in user["exams"]:
             days_left = (date.fromisoformat(ex["fecha"]) - today).days
             if days_left in EXAM_ALERT_DAYS:
-                subj = (ex.get("subjects") or {}).get("nombre", "")
-                alerts.append((days_left, ex["titulo"], subj, ex["fecha"]))
+                alerts.append((days_left, ex["titulo"], ex.get("materia", ""), ex["fecha"]))
         if alerts:
             items = "".join(
                 f"<li><b>{t}</b> ({s}) — {d}: faltan <b>{n} día{'s' if n != 1 else ''}</b></li>"
@@ -124,10 +108,7 @@ def run_daily(dry_run: bool) -> None:
                        wrap(f"Hola {name}, no te olvides de tus exámenes", f"<ul>{items}</ul>"), dry_run)
 
         # 2) Inactividad
-        since = today - timedelta(days=60)
-        sessions = rest("study_sessions", {"select": "fecha", "user_id": f"eq.{uid}",
-                                           "fecha": f"gte.{since}"})
-        dates = {date.fromisoformat(s["fecha"]) for s in sessions}
+        dates = {date.fromisoformat(s["fecha"]) for s in user["sessions"]}
         if dates:
             inactive = (today - max(dates)).days
             if inactive in INACTIVITY_DAYS:
@@ -141,16 +122,11 @@ def run_daily(dry_run: bool) -> None:
 def run_weekly(dry_run: bool) -> None:
     today = datetime.now(TZ).date()
     monday = week_start(today)
-    for user in get_users():
-        uid, email, name = user["id"], user["email"], user_name(user)
-
-        subjects = rest("subjects", {"select": "id,nombre,meta_semanal_horas",
-                                     "user_id": f"eq.{uid}", "archivada": "eq.false"})
+    for user in fetch_users():
+        email, name = user["email"], user_name(user)
+        subjects, sessions = user["subjects"], user["sessions"]
         if not subjects:
             continue
-        sessions = rest("study_sessions", {"select": "subject_id,fecha,duracion_minutos",
-                                           "user_id": f"eq.{uid}",
-                                           "fecha": f"gte.{today - timedelta(days=60)}"})
 
         week_min = {s["id"]: 0 for s in subjects}
         for s in sessions:
@@ -193,7 +169,7 @@ def main() -> None:
     mode = args[0] if args else ""
     if mode not in {"daily", "weekly"}:
         sys.exit("Uso: python notifier.py [daily|weekly] [--dry-run]")
-    missing = [k for k, v in {"SUPABASE_URL": SUPABASE_URL, "SUPABASE_SERVICE_ROLE_KEY": SERVICE_KEY,
+    missing = [k for k, v in {"NOTIFIER_API_URL": API_URL, "NOTIFIER_TOKEN": API_TOKEN,
                               "GMAIL_USER": GMAIL_USER, "GMAIL_APP_PASSWORD": GMAIL_PASS}.items()
                if not v and not (dry_run and k.startswith("GMAIL"))]
     if missing:
